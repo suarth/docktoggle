@@ -3,6 +3,7 @@ let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] a
 _ = AXIsProcessTrustedWithOptions(opts)
 var enabled = true
 var pending: NSRunningApplication? = nil
+var restorePending: NSRunningApplication? = nil
 var tap: CFMachPort? = nil
 func windows(_ app: NSRunningApplication) -> [AXUIElement] {
     let ax = AXUIElementCreateApplication(app.processIdentifier)
@@ -30,6 +31,14 @@ func minimizeAll(_ app: NSRunningApplication) {
         AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
     }
 }
+func restoreAll(_ app: NSRunningApplication) {
+    for w in windows(app) where isStandard(w) && isMinimized(w) {
+        AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+    }
+}
+func runningApp(for url: URL) -> NSRunningApplication? {
+    return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url.standardizedFileURL }
+}
 func dockItemURL(at p: CGPoint) -> URL? {
     var el: AXUIElement?
     guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &el) == .success, let e = el else { return nil }
@@ -45,11 +54,24 @@ let cb: CGEventTapCallBack = { _, type, event, _ in
         if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }
     } else if type == .leftMouseDown {
         pending = nil
-        if enabled, let url = dockItemURL(at: event.location), let front = NSWorkspace.shared.frontmostApplication,
-           front.bundleURL?.standardizedFileURL == url.standardizedFileURL, hasOpenWindow(front) { pending = front }
-    } else if type == .leftMouseUp, let app = pending {
-        pending = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { minimizeAll(app) }
+        restorePending = nil
+        if enabled, let url = dockItemURL(at: event.location) {
+            if let front = NSWorkspace.shared.frontmostApplication,
+               front.bundleURL?.standardizedFileURL == url.standardizedFileURL, hasOpenWindow(front) {
+                pending = front
+            } else if let app = runningApp(for: url), !hasOpenWindow(app),
+                      windows(app).contains(where: { isStandard($0) && isMinimized($0) }) {
+                restorePending = app
+            }
+        }
+    } else if type == .leftMouseUp {
+        if let app = pending {
+            pending = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { minimizeAll(app) }
+        } else if let app = restorePending {
+            restorePending = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { restoreAll(app) }
+        }
     }
     return Unmanaged.passUnretained(event)
 }
